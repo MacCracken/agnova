@@ -6,6 +6,11 @@ This project adheres to [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 
 ## [Unreleased]
 
+## [0.7.3] - 2026-12-10
+
+A patch release that drops a package zugot no longer has from the default set, and adds the tests that keep the
+list true. The install plan is unchanged.
+
 ### Fixed
 
 - `src/rootfs.cyr`: `default_packages` no longer lists `agnosys`. zugot 1.0.8 dropped that recipe when
