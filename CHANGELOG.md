@@ -6,6 +6,33 @@ This project adheres to [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 
 ## [Unreleased]
 
+### Fixed
+
+- `src/rootfs.cyr`: `default_packages` no longer lists `agnosys`. zugot 1.0.8 dropped that recipe when
+  upstream renamed the project to `agnodrm` and cut it down to a udev/DRM device library. The entry is
+  removed rather than renamed: `agnodrm` has no program of its own, its users compile it in, and no recipe
+  in the default set depends on it. The base set goes from 29 packages to 28. All 39 remaining names, over
+  all four install modes, are recipes at zugot 1.0.8.
+- The stale name did not break an install. The base list is never passed to `ark`: it only feeds the
+  installed-package count, which was one too high. `agnova plan --verbose` is byte-identical to 0.7.2 in all
+  four modes. The comment above `default_packages` now says which list reaches `ark install`.
+
+### Added
+
+- Two tests that every base, mode and extra package of every install mode is a zugot recipe. A failure names
+  the package and the mode.
+  - `default_packages_in_zugot_index` always runs, in CI too. It compares against `tests/zugot_names.cyr`, an
+    unedited copy of the name index zugot generates, taken from its 1.0.8 tag (543 names). After a zugot
+    release, refresh it with `cp ../zugot/dist/zugot.cyr tests/zugot_names.cyr`.
+  - `default_packages_in_zugot_checkout` reads the recipes in `../zugot`. It catches a recipe zugot has
+    dropped since the copy was taken. With no checkout there it prints a `SKIPPED` line.
+- The suite goes from 344 assertions to 364 with a zugot checkout, 355 without.
+
+### Changed
+
+- CI's *Test suite* step prints the whole test output instead of the last line. A failing check used to leave
+  nothing in the log, because the step stopped before it printed anything.
+
 ## [0.7.2] - 2026-12-10
 
 A patch release that carries the cyrius toolchain move. Installer behaviour is unchanged: the plan,

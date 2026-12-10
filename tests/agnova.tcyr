@@ -18,6 +18,15 @@ include "src/orchestrator.cyr"
 # executor.cyr deliberately NOT included — tests are pure-planner.
 # cli.cyr also not included — tests exercise the library directly.
 
+# Only for reading a zugot checkout (_zugot_checkout_names).
+include "lib/fs.cyr"
+
+# zugot_names(vec): every package name in zugot, kept here so the check runs without a
+# zugot checkout. It is an unedited copy of the index zugot generates, currently the one
+# in its 1.0.8 tag; its header names the commit. After a zugot release, refresh it with:
+#     cp ../zugot/dist/zugot.cyr tests/zugot_names.cyr
+include "tests/zugot_names.cyr"
+
 # ============================================================
 # Test fixtures + predicate helpers
 # ============================================================
@@ -354,6 +363,115 @@ fn t_default_packages_minimal_fewest() {
     var m = default_packages(MODE_MINIMAL);
     assert_eq(vec_len(PackageSelection_mode_packages(m)), 0, "minimal mode pkgs empty");
     assert(PackageSelection_total_size_mb(m) < 1000, "minimal < 1000MB");
+    return 0;
+}
+
+# How many of pkgs are not in known. Prints each one, so a failure names the package.
+fn _count_unresolved(pkgs, known, mode) {
+    var missing = 0;
+    var n = vec_len(pkgs);
+    var i = 0;
+    while (i < n) {
+        var name = str_cstr(vec_get(pkgs, i));
+        if (_vec_str_any_eq(known, name) == 0) {
+            print("  no zugot recipe: ", 19);
+            print(name, strlen(name));
+            print(" (", 2);
+            print(mode_str(mode), strlen(mode_str(mode)));
+            println(")");
+            missing = missing + 1;
+        }
+        i = i + 1;
+    }
+    return missing;
+}
+
+# Every base, mode and extra package of every install mode must be in known.
+# Walks the modes until mode_str stops naming them, so a new mode is covered too.
+fn _check_default_packages_resolve(known) {
+    var mode = MODE_SERVER;
+    while (streq(mode_str(mode), "Unknown") == 0) {
+        var p = default_packages(mode);
+        assert(vec_len(PackageSelection_base_packages(p)) > 0, "mode has packages to check");
+        var missing = _count_unresolved(PackageSelection_base_packages(p), known, mode);
+        missing = missing + _count_unresolved(PackageSelection_mode_packages(p), known, mode);
+        missing = missing + _count_unresolved(PackageSelection_extra_packages(p), known, mode);
+        assert_eq(missing, 0, "every default package is a zugot recipe");
+        mode = mode + 1;
+    }
+    assert_gt(mode, MODE_CUSTOM, "all install modes checked");
+    return 0;
+}
+
+# The name a recipe declares: its first `name = "..."` line, which is [package] name.
+# Returns 0 when the file cannot be read or has no such line.
+fn _recipe_name(path) {
+    var len = 0;
+    var buf = file_read_whole(path, &len);
+    if (buf == 0) { return 0; }
+    var lines = str_split(str_new(buf, len), 10);
+    var prefix = str_from("name = \"");
+    var n = vec_len(lines);
+    var i = 0;
+    while (i < n) {
+        var line = vec_get(lines, i);
+        if (str_starts_with(line, prefix) == 1) {
+            var rest = str_substr(line, str_len(prefix), str_len(line));
+            return str_substr(rest, 0, str_index_of(rest, 34));
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+# The names declared by <root>/<category>/*.cyml, the files nous loads.
+fn _zugot_checkout_names(root) {
+    var names = vec_new();
+    var cats = dir_list(root);
+    var cn = vec_len(cats);
+    var ci = 0;
+    while (ci < cn) {
+        var dir = _join_path(root, _join_path(str_from("/"), vec_get(cats, ci)));
+        if (is_dir(dir) == 1) {
+            var files = dir_list(dir);
+            var fn_count = vec_len(files);
+            var fi = 0;
+            while (fi < fn_count) {
+                var file = vec_get(files, fi);
+                if (str_ends_with(file, str_from(".cyml")) == 1) {
+                    var path = _join_path(dir, _join_path(str_from("/"), file));
+                    var name = _recipe_name(str_cstr(path));
+                    if (name != 0) { vec_push(names, name); }
+                }
+                fi = fi + 1;
+            }
+        }
+        ci = ci + 1;
+    }
+    return names;
+}
+
+# Against the kept copy of zugot's names. Always runs, in CI too.
+fn t_default_packages_in_zugot_index() {
+    test_group("default_packages_in_zugot_index");
+    var known = vec_new();
+    var count = zugot_names(known);
+    assert(count > 0, "zugot index is not empty");
+    assert_eq(vec_len(known), count, "zugot index is complete");
+    _check_default_packages_resolve(known);
+    return 0;
+}
+
+# Against the recipes themselves, when zugot is checked out beside agnova. This is the one
+# that notices a recipe zugot has dropped since tests/zugot_names.cyr was last refreshed.
+fn t_default_packages_in_zugot_checkout() {
+    test_group("default_packages_in_zugot_checkout");
+    var root = str_from("../zugot");
+    if (is_dir(root) == 0) {
+        println("  SKIPPED: no ../zugot checkout; only the kept copy in tests/zugot_names.cyr was checked");
+        return 0;
+    }
+    _check_default_packages_resolve(_zugot_checkout_names(root));
     return 0;
 }
 
@@ -1817,6 +1935,8 @@ fn main() {
     t_default_packages_server();
     t_default_packages_desktop_more_than_server();
     t_default_packages_minimal_fewest();
+    t_default_packages_in_zugot_index();
+    t_default_packages_in_zugot_checkout();
     t_package_selection_total_count();
 
     # Validation tests

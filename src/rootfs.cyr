@@ -55,23 +55,32 @@ fn _push_cstr(v, c) {
 # default_packages(mode) — the package selection per InstallMode
 # (Ported from rust-old/src/lib.rs::default_packages.)
 # ============================================================
-# Reconciled 2026-07-03 against zugot recipe names (the resolve key for
-# `ark install <name>` → nous RecipeDb): Debian-ism names mapped to the actual
-# AGNOS project recipes (agnos-init→kybernet, agnos-sys→agnosys,
-# agnos-common→agnostik, linux-kernel→agnos-kernel, nano→cyim, evince→zathura,
-# fail2ban→phylax, fonts-noto→noto-fonts), server/desktop `*-server` variants
-# collapse to their base project (hoosh/daimon are already in base), and the
-# non-sovereign Debian tools with no AGNOS equivalent (systemd, zsh, iputils,
-# tmux, xdg-utils, nautilus, fonts-jetbrains-mono, prometheus-node-exporter) are
-# dropped toward a lean sovereign base — added back on demand, not baked in.
-# Every name below resolves to a zugot recipe.
+# Every name below is a zugot recipe, matched on the recipe's `[package] name`:
+# nous keys its RecipeDb on it, so that is what `ark install <name>` resolves.
+# Checked at zugot 1.0.8. The suite holds the list to it: see
+# t_default_packages_in_zugot_index and t_default_packages_in_zugot_checkout.
+#
+# Only the mode (and extra) list reaches `ark install`. The base list records what
+# the base system holds and feeds the installed-package count; the base itself comes
+# from the tarball, or from every .ark in the installer's package directory
+# (plan_install_base_ops).
+#
+# Reconciled 2026-07-03: Debian-ism names mapped to the actual AGNOS project
+# recipes (agnos-init→kybernet, agnos-common→agnostik, linux-kernel→agnos-kernel,
+# nano→cyim, evince→zathura, fail2ban→phylax, fonts-noto→noto-fonts),
+# server/desktop `*-server` variants collapse to their base project (hoosh/daimon
+# are already in base), and the non-sovereign Debian tools with no AGNOS equivalent
+# (systemd, zsh, iputils, tmux, xdg-utils, nautilus, fonts-jetbrains-mono,
+# prometheus-node-exporter) are dropped toward a lean sovereign base — added back
+# on demand, not baked in.
+# Dropped 2026-12-10: agnosys (was agnos-sys). It is now agnodrm, a udev/DRM library
+# with no program of its own; its users compile it in, so nothing here needs it installed.
 fn default_packages(mode) {
     var base = vec_new();
     _push_cstr(base, "agnos-kernel");
     _push_cstr(base, "gnoboot");
     _push_cstr(base, "linux-firmware");
     _push_cstr(base, "kybernet");
-    _push_cstr(base, "agnosys");
     _push_cstr(base, "agnostik");
     _push_cstr(base, "agnoshi");
     _push_cstr(base, "shakti");

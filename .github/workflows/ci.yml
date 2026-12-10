@@ -62,11 +62,14 @@ jobs:
 
       - name: Test suite
         run: |
-          out=$(cyrius test tests/agnova.tcyr 2>&1)
-          tail=$(echo "$out" | tail -1)
-          echo "$tail"
+          # Print all of it, pass or fail: a failure names the check that broke, and a
+          # skipped check (no zugot checkout here) says so.
+          rc=0
+          out=$(cyrius test tests/agnova.tcyr 2>&1) || rc=$?
+          printf '%s\n' "$out"
+          test "$rc" = "0"
           # Must say "N passed, 0 failed (N total)"
-          echo "$tail" | grep -qE '^[0-9]+ passed, 0 failed \([0-9]+ total\)$'
+          printf '%s\n' "$out" | tail -1 | grep -qE '^[0-9]+ passed, 0 failed \([0-9]+ total\)$'
 
       - name: Smoke test (version)
         run: |
