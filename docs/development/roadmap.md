@@ -49,6 +49,15 @@ The 0.3.0 status deferred a *complete* multi-phase install to v0.7.0, expecting 
 - [x] **Config files into the image** (v0.7.0) — `/etc/fstab`, `hostname`, `hosts`, `resolv.conf`, `machine-id`, `locale.conf`, the `/etc/localtime` symlink, `nftables.conf`, IMA policy, sysctl hardening, and the `/etc/agnos/first-boot` marker are written straight into the ext2 image (no mount, no host fs). The shared config planners (`plan_network_ops`/`plan_locale_ops`/`plan_security_ops`) are reused with an empty `target_root` so they emit root-relative paths; `execute_op` routes their `OP_WRITE_FILE`/`OP_MAKE_DIR`/`OP_SYMLINK` to the native ext2 sink (`df_ext2_write_mem`/`df_ext2_mkdir_p`/`df_ext2_symlink_p`).
 - [x] **Full native run proven** (v0.7.0) — `scripts/native-base-smoke.sh`: a `.tar.zst` base + all config land in an e2fsck-clean ext2 (byte-identical large file, preserved symlinks, fresh machine-id), no shell-out; the native run completes **8/8 emitted phases, 0 errors**.
 
+## Moving the cyrius pin to 6.6.5
+
+⛔ Before bumping the pin to 6.6.5: cross-reference the deferral note at `src/disk_plan.cyr:74`, which turns the CI *Lint* step (`.github/workflows/ci.yml:37`) red. 6.6.5's cyrlint folds case, so "NOT YET" now counts.
+
+Done at the 6.6.2 → 6.7.18 move (CHANGELOG [0.7.2]); the pin skipped 6.6.5 and both items landed with it.
+
+- [x] `src/disk_plan.cyr:74` — "NOT YET sovereign …" now carries a same-line `roadmap` pointer to the *Native user accounts / packages / services* item under *Still open* below. 6.7.18's cyrlint flagged it as predicted; `cyrius lint src/*.cyr` is 0 warnings / 0 untracked deferrals again.
+- [x] At the bump, re-run `cyrius deps` — `cyrius lib sync --full` + `cyrius deps` re-vendored `lib/` from the 6.7.18 snapshot (byte-identical, including the aarch64 syscall peer's SYS_UNLINKAT 263), and `cyrius deps --locked` / `--verify` pass.
+
 ## Still open — was the rest of the deferred pass
 
 - [ ] **Native user accounts / packages / services** — the native plan deliberately omits `useradd`/`usermod` (needs sovereign `/etc/passwd`,`/shadow`,`/group` gen), `ark` package install into the offline image, and `chroot argonaut enable` service enablement. These are the residual gap between a native disk-shaped base and a fully-configured install.
@@ -75,3 +84,126 @@ The 0.3.0 status deferred a *complete* multi-phase install to v0.7.0, expecting 
 - [ ] CHANGELOG follows Keep a Changelog strictly; every PR adds an entry
 - [ ] `docs/architecture/overview.md` reflects every public symbol's contract
 - [ ] An ADR exists for every interface decision that's hard to reverse (currently 1 — the port itself)
+
+## Moving the cyrius pin to 6.6.6
+
+Current pin: `cyrius = "6.7.18"` (`cyrius.cyml`; this section was written at 6.6.2 and is kept as the record). Nothing needs to change first.
+
+One site touches the 6.6.6 Windows fix: `src/executor.cyr:165` opens with
+`O_WRONLY + O_CREAT + O_TRUNC`, which before 6.6.6 did not truncate on a PE build — a shorter
+rewrite would have left the previous file's tail behind. agnova writes installer-authored
+config into the target rootfs, so that would have mattered. **agnova is not exposed**: it is
+the AGNOS installer, `CYRIUS_TARGET_AGNOS` is the only `CYRIUS_TARGET_*` in `src/`, CI is
+`ubuntu-latest` only, and `release.yml` declares no `windows-*` job or `.exe` asset. The other
+two opens are read-only (`src/rootfs.cyr:20` on `/sys/firmware/efi`, `src/helpers.cyr:33` on
+`/dev/urandom`), and there is no `O_APPEND` outside the vendored `lib/`.
+
+Everything else checked and empty:
+
+- None of item 3's new compile errors have sites: no `async fn`, no `operator` fn, no
+  `ret2`/`rethi`, no SIMD intrinsics, no struct-valued call at top level. `src/types.cyr`
+  declares 23 structs (`SystemOp_Command` through `IsoConfig`) plus `AgnovaInstaller` in
+  `src/orchestrator.cyr`, and every one is accessor-style over heap offsets — there is not a
+  single struct- or vector-typed parameter or `var` declaration in `src/`, so struct/vector
+  copies have no sites and item 5's by-value-struct-param deep copy is a no-op.
+- No top-level bare `{` blocks (item 4), no duplicated global declarations (item 6), no
+  `regression_*` call sites of its own (item 8 — the two `include` hits are
+  `lib/regression.cyr` pulling `lib/regression_agnos.cyr`), and no own `vec_*` function
+  colliding with the 14 names `lib/vec.cyr` exports, so the new transitive
+  `lib/assert.cyr` → `lib/vec.cyr` include is inert (item 9).
+- Arity and `: cstring` argument scans over the repo's own sources: clean.
+
+After bumping, verify the full `.tcyr` suite per-file and one end-to-end install into a
+throwaway target, checking that rewritten config files in the new rootfs end where they should.
+
+## Adopting cmdit (CLI parsing)
+
+**Demand-gated, not a forced sweep.** agnova is a Tier-2 verb tool in the 2026-06-25 ecosystem
+CLI review, and its `--i-mean-it` gate motivated `cmdit_required`. It is the cheapest of the
+verb-tool migrations: it already parses through stdlib `flags`, whose core cmdit forked
+byte-compatibly. Checked against the tree, not assumed.
+
+### What is hand-rolled, and where
+
+All of it is `src/cli.cyr`, with no unit coverage (`tests/agnova.tcyr` and `tests/agnova.bcyr`
+stop including at `src/orchestrator.cyr`).
+
+- **Parser** — one flat `flags_new()` set of 21 flags (`:42-66`) over a hand-materialized argv
+  (`:507-528`, after `args_init()` at `:532`). The verb is `flags_positional(h, 0)` (`:561-573`),
+  so flags bind before or after it; extra positionals are ignored.
+- **Verbs** — `plan`/`validate`/`execute`/`version`/`help` (`:569-573`). No args or no verb →
+  help, exit **1** (`:535-538`, `:561-565`); unknown verb → `unknown command: X` + help, exit 2
+  (`:575-578`); any parse error → a generic `flag parse error` + help, exit 2 (`:541-547`).
+  `--help` is a hand-registered bool (`:57`, `:549-552`); version is only a verb (`:193-200`).
+- **Four enums, no error path** (`:68-115`) — a typo silently becomes the default: `--mode` →
+  desktop, `--bootloader` → gnoboot, `--disk-backend` → shell, `--until` → `PHASE_COMPLETE`.
+  The last one matters: `execute --until mout` runs **every** phase of a destructive command.
+  Likewise `--scratch-base`/`--disk-sectors` are strings fed to `atoi` (`:63-64`, `:559`): `abc`
+  reads as 0 ("whole disk" / "real size"), `-5` as a negative LBA.
+- **Required, caller-side** — no `--i-mean-it` → the DANGER banner, exit 2 (`:424-433`); empty
+  `--device` → exit 2 in plan/validate/execute (`:293-296`, `:398-401`, `:437-440`);
+  `--passphrase` required-if `--encrypt` on execute (`:447-452`).
+- **Help drift** — `_print_help` (`:161-191`, stdout) omits six registered flags
+  (`--gnoboot-src`, `--kernel-src`, `--agnsh-src`, `--base-tarball`, `--scratch-base`,
+  `--disk-sectors`), says `--device` is for plan/execute only, and names four of twelve
+  `--until` phases.
+
+### Site → cmdit
+
+- `flags_new`/`flags_add_str`/`flags_get_*`/`flags_positional*` → the `cmdit_` equivalents (same
+  shape); `flags_add_bool(h, sc, ln, 0, help)` → `cmdit_bool(h, sc, ln, help)`.
+- **Delete** `FLAG_HELP` (`:57`): cmdit auto-registers `--help`/`-h`, and a duplicate long name is
+  accepted silently but never matches. Delete `_materialize_argv` and the `args_init()` call too
+  (`cmdit_argv` does both). `-v` (`--verbose`) does not clash with cmdit's `-V`.
+- Enums → `cmdit_enum`; ordered like the constants, the index *is* the value:
+  `server|desktop|minimal|custom` = `MODE_*`, `systemd|grub2|gnoboot` = `BOOT_*`,
+  `shell|native-file|native-block` = `DISK_BACKEND_*`, `partition|encryption|…|cleanup` + 1 =
+  `PHASE_*` with unset → `PHASE_COMPLETE` (`src/types.cyr:20-23,76-78,123-136`,
+  `src/disk_backend.cyr:25-27`). The four `_parse_*` helpers go away.
+- Ints → `cmdit_int` + `cmdit_range(…, 0, …)`. `version` and the new auto `--version`/`-V` →
+  `cmdit_version` for `agnova <ver>`, then the `cyrius …` line (`:198`) caller-side.
+
+**Two shapes — choose deliberately.** *Flat* (`cmdit_parse`, verb = `cmdit_positional(h, 0)`): no
+dispatch-model change and every gain above, but `--i-mean-it` stays caller-checked — a
+`cmdit_required` on a shared handle would fire for `help`/`version` too. *Verbs* (`cmdit_dispatch`,
+shared flags as globals so pre-verb placement still works): `--i-mean-it`/`--until` move to the
+`execute` child handle with `cmdit_required`, and on `CMDIT_ERR_REQUIRED_MISSING` with
+`cmdit_err_flag(vh) == f_imeanit` the caller prints the existing banner. That shape earns
+`cmdit_required`; its cost is `plan --i-mean-it` (ignored today) becoming an error. Either way
+`--device` stays caller-side (today's check also rejects `--device ""`), as does
+`--passphrase`-if-`--encrypt` (required-if is in cmdit's v2 backlog).
+
+### Gaps (none block)
+
+- [ ] **Streams.** Help and errors go to stdout; cmdit's renderers and `cmdit_print_error` write
+  stderr. Keep `_print_help` on stdout and fix its drift by hand, or move help whole to stderr
+  around `cmdit_help_flags` — not half of each.
+- [ ] **CHANGELOG** — `flag parse error` becomes a named error; bad enum names and non-numeric
+  ints exit 2 instead of defaulting; `--version`/`-V` exist. `unknown command: X` survives on the
+  flat shape; on the verb shape cmdit keeps the token internal (rebuild it, or take its wording).
+
+### The manifest change
+
+Drop `"flags"` from `[deps] stdlib` (`cyrius.cyml:14`), keep `"args"` and `"io"`, and append. No
+pin bump is needed (the dist compiles on 6.6.2):
+
+```
+[deps.cmdit]
+git = "https://github.com/MacCracken/cmdit.git"
+tag = "1.3.0"
+modules = ["dist/cmdit.cyr"]
+```
+
+### Tests and the output-identity bar
+
+- [ ] CI's three smoke steps must pass unmodified (`.github/workflows/ci.yml:71-103`): `version`
+  (`^agnova `, `^cyrius `), `plan --device /dev/sda --user ci` (`validation: OK`,
+  `13 phases, 59 operations`, `bootloader: gnoboot`), and the execute gate (exit 2, `DANGER`,
+  `i-mean-it`).
+- [ ] Re-run `scripts/native-disk-smoke.sh:37-39` and `scripts/native-base-smoke.sh:40-43` — they
+  use the attached `--disk-backend=native-file` form and `--until bootloader`.
+- [ ] Add a synthetic-argv group (pure `cmdit_parse_argv`/`cmdit_dispatch_argv`): each enum's
+  rejection, `--until` first, and the `--i-mean-it` gate. `tests/agnova.fcyr` is a stub, no argv.
+
+Pointers: cmdit's `README.md` and `docs/adr/0002-verb-dispatch.md`; stiva's `src/main.cyr` is the
+worked verb-tool migration.

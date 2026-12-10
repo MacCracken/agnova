@@ -1,6 +1,14 @@
 # vec.cyr — dynamic array (vector)
-# Usage: include "lib/alloc.cyr" then include "lib/vec.cyr"
+# Usage: include "lib/vec.cyr"
+# cybs (the bootstrap compiler) compiles this file on the seed chain: no 6.7.x syntax, float, unary minus or `>>>`.
 # Requires alloc_init() called first.
+#
+# v6.6.6: SELF-SUFFICIENT. The usage line said "include lib/alloc.cyr THEN include lib/vec.cyr"
+# — a requirement written down for the caller instead of satisfied here, so `include
+# "lib/vec.cyr"` alone compiled with `warning: undefined function 'alloc'` (and 'alloc_via',
+# 'default_alloc') and TRAPPED at run time, an undefined fn being a ud2/SIGILL stub. Includes
+# are include-once, so a caller that already pulled alloc in pays nothing. CHANGELOG [6.6.6]
+include "lib/alloc.cyr"
 #
 # A Vec is a heap-allocated struct: { data_ptr, len, cap }
 # Elements are 8 bytes each (i64).
@@ -66,26 +74,37 @@ fn _vec_die(): i64 {
     syscall(0, 1);
     #endif
     #ifndef CYRIUS_TARGET_AGNOS
-    # CVE-22 (v6.1.34): exit(1) — the backend translates 60 to the per-target
+    # the vec_die recursion bug (v6.1.34): exit(1) — the backend translates 60 to the per-target
     # exit (Darwin/PE/aarch64). v6.0.56 regressed this to `_vec_die()` (infinite
     # self-recursion → stack-overflow SIGSEGV instead of a clean abort).
     syscall(60, 1);
     #endif
     return 0;
 }
+# 6.7.17 — WHAT A VEC ABORT RUNS FIRST: a fn pointer (0: nothing). A program holding output it has not written yet sets
+# it — the compiler holds a parse's diagnostics to print them in source order (src/common/util.cyr `_eb_end`), and an
+# abort mid-parse (an index out of range: a compiler bug) wrote its own line and exited with them unwritten. Then the
+# abort's line, then the exit. CHANGELOG [6.7.17]
+var _vec_die_hook = 0;
+fn _vec_abort(msg, n): i64 {
+    if (_vec_die_hook != 0) { fncall0(_vec_die_hook); }
+    syscall(1, 2, msg, n);
+    _vec_die();
+    return 0;
+}
 
 # Get element at index, abort if out of bounds
 fn vec_get(v, idx): i64 {
-    if (idx < 0) { syscall(1, 2, "vec: index < 0\n", 15); _vec_die(); }
-    if (idx >= load64(v + 8)) { syscall(1, 2, "vec: index out of bounds\n", 25); _vec_die(); }
+    if (idx < 0) { _vec_abort("vec: index < 0\n", 15); }
+    if (idx >= load64(v + 8)) { _vec_abort("vec: index out of bounds\n", 25); }
     var data = load64(v);
     return load64(data + idx * 8);
 }
 
 # Set element at index, abort if out of bounds
 fn vec_set(v, idx, val): i64 {
-    if (idx < 0) { syscall(1, 2, "vec: index < 0\n", 15); _vec_die(); }
-    if (idx >= load64(v + 8)) { syscall(1, 2, "vec: index out of bounds\n", 25); _vec_die(); }
+    if (idx < 0) { _vec_abort("vec: index < 0\n", 15); }
+    if (idx >= load64(v + 8)) { _vec_abort("vec: index out of bounds\n", 25); }
     var data = load64(v);
     store64(data + idx * 8, val);
     return 0;
@@ -108,8 +127,7 @@ fn vec_push_a(a, v, val): i64 {
         var old_data = load64(v);
         var new_cap = cap * 2;
         if (new_cap > VEC_CAP_MAX) {
-            syscall(1, 2, "vec: capacity overflow\n", 23);
-            _vec_die();
+            _vec_abort("vec: capacity overflow\n", 23);
         }
         var new_data = alloc_via(a, new_cap * 8);
         if (new_data == 0) { return 0 - 1; }
@@ -132,8 +150,7 @@ fn vec_push_a(a, v, val): i64 {
 fn vec_push(v, val): i64 {
     var rc = vec_push_a(default_alloc(), v, val);
     if (rc < 0) {
-        syscall(1, 2, "vec: alloc failed\n", 18);
-        _vec_die();
+        _vec_abort("vec: alloc failed\n", 18);
     }
     return 0;
 }
@@ -190,12 +207,11 @@ fn vec_remove(v, idx): i64 {
 #
 # `cmp(a, b)` returns <0 if a orders before b, 0 if equivalent, >0 if after —
 # the sign is all that is read, so a plain `a - b` works for i64 keys. It is
-# invoked through fncall2 (lib/fnptr.cyr, pulled in by lib/alloc.cyr:380), NOT
-# through the `callptr` builtin: callptr is a hard compile error on the cx
-# backend (src/backend/cx/emit.cyr ECALLIND), and because lib/vec.cyr is
-# auto-prepended into every build a callptr here would break every cx program
-# — even one that never sorts, since the error fires when the *uncalled* body
-# is emitted. fncall2 is what lib/alloc.cyr and lib/hashmap.cyr already use.
+# invoked through fncall2 (lib/fnptr.cyr, pulled in by lib/alloc.cyr), the same
+# indirect-call helper lib/alloc.cyr and lib/hashmap.cyr use. (This said callptr
+# was "a hard compile error on the cx backend" — true when written at v6.5.4,
+# false since v6.5.13, when cx's ECALLIND began emitting `callind` (0x69);
+# fncall2 stays for consistency, not necessity. CHANGELOG [6.6.10])
 #
 # All helpers below take the raw data pointer with lo/hi INCLUSIVE, and index
 # `data + i * 8` directly rather than going through vec_get/vec_set — those pay
@@ -358,8 +374,8 @@ fn vec_sort_by(v, cmp): i64 {
 # in-band sentinel that a valid element could equal.
 fn vec_select_nth(v, k, cmp): i64 {
     var len = load64(v + 8);
-    if (k < 0) { syscall(1, 2, "vec: select_nth k < 0\n", 22); _vec_die(); }
-    if (k >= len) { syscall(1, 2, "vec: select_nth out of bounds\n", 30); _vec_die(); }
+    if (k < 0) { _vec_abort("vec: select_nth k < 0\n", 22); }
+    if (k >= len) { _vec_abort("vec: select_nth out of bounds\n", 30); }
     var data = load64(v);
     var l = 0;
     var h = len - 1;

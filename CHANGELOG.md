@@ -6,6 +6,95 @@ This project adheres to [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-10
+
+A patch release that carries the cyrius toolchain move. Installer behaviour is unchanged: the plan,
+the test suite and every disk proof produce the same results as at 6.6.2.
+
+### Changed — cyrius pin 6.6.2 → 6.7.18
+
+- `cyrius.cyml`: `cyrius = "6.6.2"` → `"6.7.18"`. agnova declares no `[deps.X]` git dependencies,
+  so no dependency tag moved.
+- `lib/` was re-vendored with `cyrius lib sync --full` + `cyrius deps` from the 6.7.18 snapshot. All 113
+  files are now byte-identical to it: 96 of the 107 files vendored before changed, and six entries are
+  new (`alloc_cx`, `async_macos`, `hashseed`, `poison`, `tls_hostid`, `unicode/`). The declared sankoch
+  fold moves 2.7.14 → 2.8.9. This also retires the stale sibling bundles the 0.7.1 entry recorded:
+  bayan 1.1.0 → 1.11.1, ganita 1.0.3 → 1.2.15, sakshi 2.4.5 → 2.5.10, niyama 1.0.5 → 1.1.0, sigil
+  3.10.1 → 3.13.15, sandhi 1.7.3 → 1.13.7, yukti 2.2.9 → 2.3.18, patra 1.12.9 → 1.16.6, vani 0.9.8 →
+  1.2.10, mabda 4.0.2 → 4.2.0, yantra 1.0.0 → 1.0.11. The `./lib/ shadows version-pinned` warning is
+  gone, and so are the retired `payload()`/`tag()` calls that the stale bundles still carried.
+- `cyrius.lock` is new. It holds 113 stdlib rows and the `cyrius 6.7.18` pin row, because since 6.6.9 a
+  stdlib-only project gets a lock on its next build. `cyrius deps --locked` passes, and so does
+  `cyrius deps --verify` (113 verified, 0 failed).
+- `agnova version` reports `agnova 0.7.2` / `cyrius 6.7.18`.
+- Stale version lines brought up to date: in the README, the toolchain goes from Cyrius 6.4.43 to
+  6.7.18 and the version from 0.7.0 to 0.7.2; in `CLAUDE.md`, the version goes from 0.3.0 to 0.7.2.
+
+### Fixed
+
+- `src/cli.cyr:198`: `agnova version` printed `cyrius 6.6.2`. It now prints `cyrius 6.7.18`, as the
+  comment on that line asks for at every toolchain migration.
+- `src/disk_plan.cyr:74`: the "NOT YET sovereign" note now has a roadmap pointer on the same line. Since
+  6.6.5, cyrlint folds case, so at 6.7.18 the note counted as an untracked deferral and would have turned
+  the CI *Lint* step red. This was the roadmap's "Moving the cyrius pin to 6.6.5" item, which is now
+  ticked off.
+
+### Audited, nothing to change
+
+- 6.7.3 made `!` a real operator. Nothing in `src/` or `tests/` uses it: the six `!` characters there
+  are all inside string literals.
+- None of the new reserved words (`trait`, `const`, `true`, `false`, `do`, `dyn`) is used as an
+  identifier. `loop` appears only inside a string.
+- Struct changes (6.6.16, 6.7.0, 6.7.6, 6.7.8, 6.7.10) have no sites here. Every struct is
+  accessor-style over 8-byte heap slots. `Str` fields are handles: at 6.7.18 `sizeof(SystemOp_Command)`
+  is 40 and `sizeof(InstallConfig)` is 72, which is what the `store64` offsets in `src/types.cyr` assume.
+  There are no struct-typed locals or parameters, no narrow `*T` pointers and no `f32`.
+- 6.6.20 binds every call to a fn's last definition. The five `df_*` target functions in
+  `src/diskfmt.cyr` are each defined twice, but in mutually exclusive `#ifndef` / `#ifdef
+  CYRIUS_TARGET_AGNOS` arms, so each build sees only one definition.
+
+### Compiler warnings at 6.7.18
+
+- `undefined function 'bayan_json_get_by_str'` replaces 6.6.2's `undefined function 'bayan_json_get'`.
+  Both come from the `T_from_json` that `#derive(Serialize)` generates (cyrius renamed the call in
+  6.7.17). agnova never calls it, so it stays unreachable. It is the same warning under a new name.
+- New: `large static data (133208 bytes)` on the host build. The `--agnos` build reports 135,928 bytes
+  and the three proofs 132,560 bytes. This is the advisory for static data over 128 KiB. The static
+  sector buffers in `src/diskfmt.cyr` (87,440 B) are deliberate. What tips the total over the threshold
+  is the sankoch fold, whose module-scope tables grew from 8,552 B to 35,446 B (2.7.14 → 2.8.9). Nothing
+  behaves differently.
+
+### Checks, 6.6.2 → 6.7.18
+
+- `cyrius build`: OK both times; 768,176 → 1,053,960 B on the host and 757,904 → 1,056,456 B with
+  `--agnos`. The growth is the newer stdlib. These builds run without DCE: the unreachable code grew
+  from 983 fns (404,003 B) to 1,247 fns (528,856 B).
+- `cyrius test` (also run as `cyrius test tests/agnova.tcyr`, the CI form): 344 passed, 0 failed →
+  344 passed, 0 failed.
+- `cyrius fuzz`: 1 passed → 1 passed.
+- CI smoke tests: `version` passes. `plan --device /dev/sda --user ci` gives the same output, including
+  `validation: OK`, `13 phases, 59 operations` and `bootloader: gnoboot`. `execute` without
+  `--i-mean-it` still exits 2 with the DANGER text.
+- Proofs: `scripts/ext2-format-smoke.sh`, `untar-smoke.sh` and `untar-gz-smoke.sh` (gz / xz / bz2 / zst)
+  pass, and their output is identical to 6.6.2 (the e2fsck / dumpe2fs / debugfs oracles included).
+- The native end-to-end installs into a throwaway image also pass with identical output. In
+  `native-disk-smoke.sh` and `native-base-smoke.sh`, 8 of 14 phases run with 0 errors. The GPT, FAT32
+  and ext2 oracles are clean, the files are byte-identical, and the config files are written with the
+  same sizes.
+- The `--agnos` binary under mirshi (the agnos→Linux syscall shim) matches 6.6.2's `--agnos` binary
+  and the host build. `version` and the execute gate behave the same. `plan --device /dev/sda --user
+  ci` prints the same output as the host plan, so argv and the plan pipeline work on the agnos side.
+  The `native-block` disk path (`sys_blk_*`) was not exercised: agnos's
+  `scripts/smoke/agnova-install-smoke.sh` and `agnova-boot-smoke.sh` are the QEMU proofs for it.
+- `cyrius lint src/*.cyr`: 0 → 1 untracked deferral → 0 after the fix above. `cyrfmt --check` is clean.
+
+### Known: still red (pre-existing, not caused by this move)
+
+- `cyrius bench tests/agnova.bcyr` fails to compile at 6.6.2 and at 6.7.18 alike. The harness
+  includes `src/validation.cyr` but not `src/diskfmt.cyr` or `src/disk_backend.cyr`, so
+  `DISK_BACKEND_NATIVE_FILE` and `get_disk_backend()` (used at `src/validation.cyr:187`) are undefined.
+  CI does not run the bench.
+
 ## [0.7.1] - 2026-09-10
 
 ### Changed — cyrius pin 6.4.43 → **6.6.2** (value-form migration)

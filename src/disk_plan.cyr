@@ -71,7 +71,8 @@ fn plan_native_disk_ops(cfg, target_root) {
     vec_push(sops, op_stage_file(str_from(df_native_kernel), str_from("/boot/agnos"), STAGE_TARGET_ESP));
     vec_push(plans, phase_ops_new(PHASE_INSTALL_BOOTLOADER, str_from("Stage bootloader + kernel (native)"), sops));
 
-    # NOT YET sovereign (still command-bearing on the shell path, deliberately omitted here):
+    # NOT YET sovereign (roadmap: Native user accounts / packages / services) — still command-bearing
+    # on the shell path, deliberately omitted here:
     #   - user accounts (useradd/usermod → /etc/passwd,/shadow,/group) — needs sovereign account gen
     #   - package install (ark into the offline image root)
     #   - service enablement (chroot argonaut enable)
