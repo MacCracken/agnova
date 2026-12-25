@@ -4,11 +4,11 @@ version = "${file:VERSION}"
 description = "agnova — Cyrius port (from 3656 lines of Rust)"
 license = "GPL-3.0-only"
 language = "cyrius"
-cyrius = "6.7.18"
+cyrius = "6.7.24"
 
 [build]
 entry = "src/main.cyr"
 output = "agnova"
 
 [deps]
-stdlib = ["string", "fmt", "alloc", "vec", "str", "syscalls", "io", "args", "assert", "tagged", "chrono", "flags", "process", "fnptr", "bench", "sankoch", "thread"]
+stdlib = ["string", "fmt", "alloc", "vec", "str", "syscalls", "io", "args", "assert", "tagged", "chrono", "flags", "process", "fnptr", "bench", "sankoch", "thread", "freelist"]

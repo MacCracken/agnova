@@ -509,9 +509,9 @@ fn df_stage_file(dir_buf, dir_rel_sec, dir_slot, name_ptr, src_fd) {
 
 # ======================================================================================
 # Sovereign ext2 mkfs (the root-filesystem writer). Classic ext2, 4 KiB blocks, 128-byte inodes,
-# rev_level=1, FILETYPE-only feature. MULTI-BLOCK-GROUP (roots of any size), files via direct +
-# single + double indirect (up to ~4.29 GiB — past the kernel reader's 2 GiB i_size cap, so
-# triple-indirect is a kernel-side item, not ours; see kernel/core/ext2.cyr:220), and a proper
+# rev_level=1, features FILETYPE and, once a file reaches 2 GiB, LARGE_FILE. MULTI-BLOCK-GROUP (roots
+# up to 64 GiB), files via direct + single + double + triple indirect with a 64-bit i_size (any file
+# the root has room for; the kernel's reader takes the same map and size), and a proper
 # lost+found. NO sparse_super, so a full superblock + GDT backup lives in EVERY group (e2fsck
 # verifies each). Byte layout derived from + verified against the agnos kernel reader
 # (kernel/core/ext2.cyr) and e2fsck/dumpe2fs. All builders write via df_write partition-relative
@@ -520,9 +520,10 @@ fn df_stage_file(dir_buf, dir_rel_sec, dir_slot, name_ptr, src_fd) {
 var df_ext2_blk[512];    # 4096 B — inode-table / dir / SB / GDT builder
 var df_ext2_ind[512];    # 4096 B — single-indirect pointer block (also dir-scratch in lookup)
 var df_ext2_ind2[512];   # 4096 B — double-indirect pointer block
+var df_ext2_ind3[512];   # 4096 B — triple-indirect pointer block
 var df_ext2_bmp[512];    # 4096 B — bitmap / GDT read-modify-write scratch (never aliases blk)
 var df_ext2_dat[512];    # 4096 B — per-data-block streaming buffer
-var df_ext2_direct[16];  # scratch: the file's 12 direct block numbers (u64 each)
+var df_ext2_direct[16];  # scratch: the file's i_block[0..14] (u64 each)
 
 # geometry (set by df_format_ext2)
 var df_ext2_abs = 0;         # partition first LBA (absolute)
@@ -540,6 +541,12 @@ var df_ext2_next_ino = 12;   # 1..10 reserved, 11 = lost+found, 12 = first user 
 var df_ext2_next_block = 0;  # next candidate block (data-only; alloc skips metadata)
 var df_ext2_free_blocks = 0;
 var df_ext2_free_inodes = 0;
+var df_ext2_large = 0;       # 1 once the root holds a file of 2 GiB or more (LARGE_FILE is set)
+
+# the file being written (df_ext2_add_file_sz, df_ext2_wr_next, df_ext2_wr_tree)
+var df_ext2_left = 0;        # data blocks still to write
+var df_ext2_rem = 0;         # bytes still to read from the source
+var df_ext2_meta = 0;        # pointer blocks written so far
 
 # per-group counters persisted into the GDT. Bound: 512 groups = 64 GiB root (widen these to grow).
 var df_ext2_gfb[512];    # per-group free blocks
@@ -555,10 +562,11 @@ var df_ext2_rp_parent = 0;
 var df_ext2_rp_base = 0;
 var df_ext2_rp_blen = 0;
 
-# input source for the file/tar writers: an fd (mode 0) OR an in-memory buffer (mode 1, for
-# extracting a decompressed .tar.gz without a temp file). df_ext2_src_read pulls from whichever.
+# input source for the file writers: an fd (mode 0), an in-memory buffer (mode 1, the config files) or
+# the current member of a tar cursor (mode 2). df_ext2_src_read pulls from whichever.
 var df_ext2_src_mode = 0;
 var df_ext2_src_fd = 0;
+var df_ext2_src_cur = 0;
 var df_ext2_src_buf = 0;
 var df_ext2_src_pos = 0;
 var df_ext2_src_len = 0;
@@ -568,6 +576,7 @@ fn df_ext2_src_set_mem(buf, len) {
     df_ext2_src_mode = 1; df_ext2_src_buf = buf; df_ext2_src_pos = 0; df_ext2_src_len = len;
     return 0;
 }
+fn df_ext2_src_set_tar(cur) { df_ext2_src_mode = 2; df_ext2_src_cur = cur; return 0; }
 
 # Copy n bytes buf->dst (8-byte strides + byte tail).
 fn df_bcopy(dst, buf, n) {
@@ -577,9 +586,11 @@ fn df_bcopy(dst, buf, n) {
     return 0;
 }
 
-# Read up to `want` bytes from the current source into dst. Returns bytes read (0 at end).
+# Read up to `want` bytes from the current source into dst. Returns bytes read (0 at end), or a
+# negative error from a tar cursor (a compressed archive that is damaged or ends early).
 fn df_ext2_src_read(dst, want) {
     if (df_ext2_src_mode == 0) { return df_read_fill(df_ext2_src_fd, dst, want); }
+    if (df_ext2_src_mode == 2) { return tar_read(df_ext2_src_cur, dst, want); }
     var avail = df_ext2_src_len - df_ext2_src_pos;
     var n = want;
     if (n > avail) { n = avail; }
@@ -654,9 +665,11 @@ fn df_ext2_alloc_block() {
     return 0 - 1;
 }
 
-# Allocate the next free inode. Marks the bitmap bit + decrements counts. Returns ino / -1.
+# Allocate the next free inode. Marks the bitmap bit + decrements counts. Returns ino, or -1 when every
+# inode is taken: the next number would have its bitmap in a group past the end of the root.
 fn df_ext2_alloc_inode() {
     var ino = df_ext2_next_ino;
+    if (ino > df_ext2_ipg * df_ext2_G) { return 0 - 1; }
     df_ext2_next_ino = ino + 1;
     if (df_ext2_mark_inode(ino) != 8) { return 0 - 1; }
     df_ext2_arr_add(&df_ext2_gfi, (ino - 1) / df_ext2_ipg, 0 - 1);
@@ -666,10 +679,11 @@ fn df_ext2_alloc_inode() {
 
 # Read exactly `want` (<=4096) bytes of the current source into a fresh block buffer and write it
 # as block `dblk` (rest zero-padded). `want` is bounded by the remaining file size so a tar member
-# never over-reads into the following padding/header. Returns 0 / -1.
+# never over-reads into the following padding/header. A source that ends early or fails is an error,
+# never a block of zeros. Returns 0 / -1.
 fn df_ext2_wr_data(dblk, want) {
     df_zero(&df_ext2_dat, 4096);
-    if (want > 0) { df_ext2_src_read(&df_ext2_dat, want); }
+    if (df_ext2_src_read(&df_ext2_dat, want) != want) { return 0 - 1; }
     if (df_write(df_ext2_abs + dblk * 8, &df_ext2_dat, 8) != 8) { return 0 - 1; }
     return 0;
 }
@@ -696,6 +710,7 @@ fn df_ext2_write_sb(dst, grp_nr) {
     store16(dst + 0x58, 128);                       # s_inode_size
     store16(dst + 0x5A, grp_nr);                    # s_block_group_nr (this copy's group)
     store32(dst + 0x60, 0x0002);                    # s_feature_incompat: FILETYPE
+    store32(dst + 0x64, df_ext2_large * 2);         # s_feature_ro_compat: LARGE_FILE
     store64(dst + 0x68, 0x41474E4F53524F4F);        # s_uuid (16 nonzero bytes)
     store64(dst + 0x70, 0x54AA55CC33DDEE11);
     store8(dst + 0x78, 0x41); store8(dst + 0x79, 0x47); store8(dst + 0x7A, 0x4E);  # "AGNOS-ROOT"
@@ -802,6 +817,7 @@ fn df_format_ext2(part_abs, part_sectors) {
     df_ext2_next_block = metapg + 2;              # after root + lost+found
     df_ext2_free_blocks = B - G * metapg - 2;
     df_ext2_free_inodes = I - 11;
+    df_ext2_large = 0;
 
     # ---- root dir data block: '.', '..' (-> inode 2), and a 'lost+found' entry (-> inode 11) ----
     df_zero(&df_ext2_blk, 4096);
@@ -928,84 +944,109 @@ fn df_ext2_add_file(parent_ino, name_ptr, name_len, src_fd) {
     return df_ext2_add_file_sz(parent_ino, name_ptr, name_len, size);
 }
 
-# Write `size` bytes read from the CURRENT source (fd or memory) as a regular file `name` into
-# directory `parent_ino` (the tar-member form — never seeks, so it stops exactly at `size` and
-# does not over-read into a following tar padding/header). Data blocks are allocated one at a time
-# via the group-aware allocator (so a file spans block groups, skipping their metadata) and routed
-# into direct[0..11], a single-indirect block (i_block[12]), and a double-indirect tree
-# (i_block[13]) — up to ~4.29 GiB. Beyond that needs triple-indirect + large_file, which the
-# kernel's 2 GiB i_size cap makes moot. Returns 0 / -1.
+# Allocate a data block, fill it with the next 4096 bytes of the source (the last block with what is
+# left, zero-padded) and count both off. Returns the block number / -1.
+fn df_ext2_wr_next() {
+    var dblk = df_ext2_alloc_block();
+    if (dblk < 0) { return 0 - 1; }
+    var w = df_ext2_rem;
+    if (w > 4096) { w = 4096; }
+    if (df_ext2_wr_data(dblk, w) != 0) { return 0 - 1; }
+    df_ext2_rem = df_ext2_rem - w;
+    df_ext2_left = df_ext2_left - 1;
+    return dblk;
+}
+
+# Write the next data blocks under ONE pointer block, which is written after what it points at: depth 1
+# holds up to 1024 data blocks, depth 2 up to 1024 pointer blocks of depth 1, depth 3 up to 1024 of
+# depth 2. Each depth has its own buffer, so a level is filled while the ones below come and go.
+# Returns the pointer block's number / -1.
+fn df_ext2_wr_tree(depth) {
+    var tbl = &df_ext2_ind;
+    if (depth == 2) { tbl = &df_ext2_ind2; }
+    if (depth == 3) { tbl = &df_ext2_ind3; }
+    df_zero(tbl, 4096);
+    var c = 0;
+    while (c < 1024 && df_ext2_left > 0) {
+        var b = 0;
+        if (depth == 1) { b = df_ext2_wr_next(); }
+        else { b = df_ext2_wr_tree(depth - 1); }
+        if (b < 0) { return 0 - 1; }
+        store32(tbl + c * 4, b);
+        c = c + 1;
+    }
+    var blk = df_ext2_alloc_block();
+    if (blk < 0) { return 0 - 1; }
+    if (df_ext2_wr_block(blk, tbl) != 8) { return 0 - 1; }
+    df_ext2_meta = df_ext2_meta + 1;
+    return blk;
+}
+
+# A regular file of 2 GiB or more needs LARGE_FILE in the superblock, so that a reader that knows only
+# the low half of i_size leaves the file system alone (e2fsck reports a root without it as damaged).
+# Written before the inode, as the kernel does. Returns 0 / -1.
+fn df_ext2_need_large_file(size) {
+    if (size <= 0x7FFFFFFF || df_ext2_large == 1) { return 0; }
+    df_ext2_large = 1;
+    return df_ext2_flush_meta();
+}
+
+# A regular file's 64-bit size: i_size, and its high half in the word ext2 first called i_dir_acl.
+fn df_ext2_put_size(inode, size) {
+    store32(inode + 0x04, size & 0xFFFFFFFF);
+    store32(inode + 0x6C, size >> 32);
+    return 0;
+}
+
+# How many blocks a file of `size` bytes takes from the free space: its data blocks, and the pointer
+# blocks over every one past the first 12. A single-indirect block covers 1024 of them, a double-indirect
+# tree 1024 * 1024 (one pointer block, and one per 1024), and a triple-indirect tree the rest (one, one
+# per 1024 * 1024 and one per 1024).
+fn df_ext2_file_blocks(size) {
+    var n = size / 4096;
+    if (size % 4096 != 0) { n = n + 1; }                  # not (size + 4095) / 4096, which can wrap
+    var all = n;
+    if (n > 12) { all = all + 1; }
+    if (n > 1036) {
+        var d = n - 1036;
+        if (d > 1048576) { d = 1048576; }
+        all = all + 1 + (d + 1023) / 1024;
+    }
+    if (n > 1049612) {
+        var t = n - 1049612;
+        all = all + 1 + (t + 1048575) / 1048576 + (t + 1023) / 1024;
+    }
+    return all;
+}
+
+# Write `size` bytes read from the CURRENT source (fd, memory or tar member) as a regular file `name`
+# into directory `parent_ino` (never seeks, so it stops exactly at `size` and does not over-read into a
+# following tar padding/header). Data blocks are allocated one at a time via the group-aware allocator
+# (so a file spans block groups, skipping their metadata) and routed into direct[0..11], then a
+# single- (i_block[12]), a double- (i_block[13]) and a triple-indirect tree (i_block[14]). A file has to
+# fit the free blocks, pointer blocks included, or it is refused before it takes an inode or a block. A
+# root has at most 64 GiB of them, so neither the 4 TiB the map can hold nor the 2 TiB that i_blocks
+# counts is ever reached. Returns 0 / -1.
 fn df_ext2_add_file_sz(parent_ino, name_ptr, name_len, size) {
-    var nblocks = (size + 4095) / 4096;
-    if (nblocks > (12 + 1024 + 1024 * 1024)) { return 0 - 1; }   # > double-indirect (see above)
+    if (size < 0 || df_ext2_file_blocks(size) > df_ext2_free_blocks) { return 0 - 1; }
+    if (df_ext2_need_large_file(size) != 0) { return 0 - 1; }
 
     var ino = df_ext2_alloc_inode();
     if (ino < 0) { return 0 - 1; }
-    var ib12 = 0; var ib13 = 0; var meta = 0;              # indirect roots + metadata-block count
-    var rem = size;                                        # bytes still to read (bounds each block)
+    var nblocks = (size + 4095) / 4096;
+    df_ext2_left = nblocks;
+    df_ext2_rem = size;
+    df_ext2_meta = 0;
+
     df_zero(&df_ext2_direct, 128);
-
-    # ---- direct blocks 0..11 ----
-    var L = 0;
-    var nd = nblocks;
-    if (nd > 12) { nd = 12; }
-    while (L < nd) {
-        var dblk = df_ext2_alloc_block();
-        if (dblk < 0) { return 0 - 1; }
-        var w0 = rem; if (w0 > 4096) { w0 = 4096; }
-        if (df_ext2_wr_data(dblk, w0) != 0) { return 0 - 1; }
-        rem = rem - w0;
-        store64(&df_ext2_direct + L * 8, dblk);
-        L = L + 1;
-    }
-
-    # ---- single-indirect block (i_block[12]): logical blocks 12..1035 ----
-    if (nblocks > 12) {
-        df_zero(&df_ext2_ind, 4096);
-        var lim = nblocks;
-        if (lim > 1036) { lim = 1036; }
-        var c = 0;
-        while (L < lim) {
-            var d1 = df_ext2_alloc_block();
-            if (d1 < 0) { return 0 - 1; }
-            var w1 = rem; if (w1 > 4096) { w1 = 4096; }
-            if (df_ext2_wr_data(d1, w1) != 0) { return 0 - 1; }
-            rem = rem - w1;
-            store32(&df_ext2_ind + c * 4, d1);
-            c = c + 1; L = L + 1;
-        }
-        ib12 = df_ext2_alloc_block();
-        if (ib12 < 0) { return 0 - 1; }
-        if (df_ext2_wr_block(ib12, &df_ext2_ind) != 8) { return 0 - 1; }
-        meta = meta + 1;
-    }
-
-    # ---- double-indirect tree (i_block[13]): logical blocks 1036.. ----
-    if (nblocks > 1036) {
-        df_zero(&df_ext2_ind2, 4096);
-        var dc = 0;
-        while (L < nblocks) {
-            df_zero(&df_ext2_ind, 4096);            # one inner single-indirect block
-            var ic = 0;
-            while (ic < 1024 && L < nblocks) {
-                var d2 = df_ext2_alloc_block();
-                if (d2 < 0) { return 0 - 1; }
-                var w2 = rem; if (w2 > 4096) { w2 = 4096; }
-                if (df_ext2_wr_data(d2, w2) != 0) { return 0 - 1; }
-                rem = rem - w2;
-                store32(&df_ext2_ind + ic * 4, d2);
-                ic = ic + 1; L = L + 1;
-            }
-            var indblk = df_ext2_alloc_block();
-            if (indblk < 0) { return 0 - 1; }
-            if (df_ext2_wr_block(indblk, &df_ext2_ind) != 8) { return 0 - 1; }
-            meta = meta + 1;
-            store32(&df_ext2_ind2 + dc * 4, indblk); dc = dc + 1;
-        }
-        ib13 = df_ext2_alloc_block();
-        if (ib13 < 0) { return 0 - 1; }
-        if (df_ext2_wr_block(ib13, &df_ext2_ind2) != 8) { return 0 - 1; }
-        meta = meta + 1;
+    var k = 0;
+    while (k < 15 && df_ext2_left > 0) {
+        var b = 0;
+        if (k < 12) { b = df_ext2_wr_next(); }             # direct
+        else { b = df_ext2_wr_tree(k - 11); }              # single, double, triple
+        if (b < 0) { return 0 - 1; }
+        store64(&df_ext2_direct + k * 8, b);
+        k = k + 1;
     }
 
     # ---- file inode ----
@@ -1014,18 +1055,14 @@ fn df_ext2_add_file_sz(parent_ino, name_ptr, name_len, size) {
     var fi = &df_ext2_blk + df_ext2_iloc_off;
     df_zero(fi, 128);
     store16(fi + 0x00, 0x81A4);                           # regular file, 0644
-    store32(fi + 0x04, size);                             # i_size
+    df_ext2_put_size(fi, size);
     store32(fi + 0x08, DF_EXT2_EPOCH);
     store32(fi + 0x0C, DF_EXT2_EPOCH);
     store32(fi + 0x10, DF_EXT2_EPOCH);
     store16(fi + 0x1A, 1);                                # i_links_count
-    store32(fi + 0x1C, (nblocks + meta) * 8);             # i_blocks (512-B units incl. indirect)
-    var ndir = nblocks;
-    if (ndir > 12) { ndir = 12; }
-    var di = 0;
-    while (di < ndir) { store32(fi + 0x28 + di * 4, load64(&df_ext2_direct + di * 8)); di = di + 1; }
-    if (ib12 != 0) { store32(fi + 0x28 + 12 * 4, ib12); }   # i_block[12] = single indirect
-    if (ib13 != 0) { store32(fi + 0x28 + 13 * 4, ib13); }   # i_block[13] = double indirect
+    store32(fi + 0x1C, (nblocks + df_ext2_meta) * 8);     # i_blocks (512-B units incl. indirect)
+    k = 0;
+    while (k < 15) { store32(fi + 0x28 + k * 4, load64(&df_ext2_direct + k * 8)); k = k + 1; }
     if (df_ext2_wr_block(df_ext2_iloc_blk, &df_ext2_blk) != 8) { return 0 - 1; }
 
     if (df_ext2_link_dirent(parent_ino, ino, name_ptr, name_len, 1) != 0) { return 0 - 1; }
@@ -1207,8 +1244,8 @@ fn df_ext2_symlink_p(link_cstr, target_cstr) {
 }
 
 # --- tar extraction into the ext2 root (via the shared sankoch tar cursor) ------------------
-# The ustar/v7 parser, PAX + GNU long names, checksum validation, envelope sniff + RAM decompress
-# (gzip/xz/bzip2/zstd), and path/symlink traversal safety all live in sankoch's tar.cyr (2.5.x).
+# The ustar/v7 parser, PAX + GNU long names, checksum validation, envelope sniff + decompression
+# (gzip/xz/bzip2/zstd), and path/symlink traversal safety all live in sankoch's tar.cyr.
 # agnova supplies only the EXT2 sink: resolve the path (auto-mkdir parents) then mkdir / add-file /
 # add-symlink. Unlike a source-tree extractor, a ROOTFS writer KEEPS absolute symlink targets
 # (/bin/sh -> /bin/agnsh — they resolve inside the installed root), so no absolute-symlink veto.
@@ -1223,11 +1260,18 @@ fn df_cstr_len_max(ptr, max) {
     return max;
 }
 
-# Extract an in-memory archive (plain OR gzip/xz/bzip2/zstd — tar_open_auto sniffs + inflates)
-# into the ext2 root. Returns the entry count, or -1.
-fn df_ext2_untar_mem(buf, len) {
-    var cur = tar_open_auto(buf, len);
-    if (cur == 0) { return 0 - 1; }
+# Open a tar cursor over an archive in memory. A gzip archive is inflated a block at a time while it is
+# read, so its size does not matter. The other envelopes are inflated whole, into memory that is given
+# back when a first guess was short. No archive may unpack to more than the root's own size. Returns the
+# cursor, 0 or a negative error.
+fn df_tar_open(buf, len) {
+    var most = df_ext2_B * 4096;
+    if (len > 2 && load16(buf) == 0x8B1F) { return tar_open_gzip(buf, len, most); }
+    return tar_open_auto_capped_via(fl_allocator(), buf, len, most);
+}
+
+# Write every entry a tar cursor yields into the ext2 root. Returns the entry count, or -1.
+fn df_ext2_untar_cur(cur) {
     var count = 0;
     var r = tar_next(cur);
     while (r == 1) {
@@ -1249,7 +1293,7 @@ fn df_ext2_untar_mem(buf, len) {
             }
         } else {
             if (df_ext2_rp_blen == 0) { return 0 - 1; }
-            df_ext2_src_set_mem(tar_data(cur), tar_size(cur));
+            df_ext2_src_set_tar(cur);
             var af = df_ext2_add_file_sz(df_ext2_rp_parent, df_ext2_rp_base, df_ext2_rp_blen, tar_size(cur));
             if (af != 0) { return 0 - 1; }
         }
@@ -1260,17 +1304,31 @@ fn df_ext2_untar_mem(buf, len) {
     return count;
 }
 
-# Extract an archive from an open fd: read it whole into RAM, then hand to the cursor (which sniffs
+# Extract an in-memory archive (plain OR gzip/xz/bzip2/zstd) into the ext2 root. Returns the entry
+# count, or -1. A gzip archive's checksum is only known at its end, so a damaged one can fail after
+# part of the tree is written; the install then stops with an error.
+fn df_ext2_untar_mem(buf, len) {
+    var cur = df_tar_open(buf, len);
+    if (cur <= 0) { return 0 - 1; }
+    var n = df_ext2_untar_cur(cur);
+    tar_close(cur);
+    return n;
+}
+
+# Extract an archive from an open fd: read it whole into RAM, then hand it to the cursor (which sniffs
 # the envelope). Returns entry count / -1.
 fn df_ext2_untar(tar_fd) {
     var sz = syscall(SYS_LSEEK, tar_fd, 0, 2);
     syscall(SYS_LSEEK, tar_fd, 0, 0);
     if (sz <= 0) { return 0 - 1; }
-    var buf = alloc(sz);
-    if (df_read_fill(tar_fd, buf, sz) != sz) { return 0 - 1; }
-    return df_ext2_untar_mem(buf, sz);
+    var buf = fl_alloc(sz);
+    if (buf == 0) { return 0 - 1; }
+    var n = 0 - 1;
+    if (df_read_fill(tar_fd, buf, sz) == sz) { n = df_ext2_untar_mem(buf, sz); }
+    fl_free(buf);
+    return n;
 }
 
-# .tar.gz / .tar.xz / .tar.bz2 / .tar.zst all route through the same path now — tar_open_auto sniffs
-# + inflates. Named alias kept for the compressed-archive call sites.
+# .tar.gz / .tar.xz / .tar.bz2 / .tar.zst all route through the same path. Named alias kept for the
+# compressed-archive call sites.
 fn df_ext2_untar_gz(gz_fd) { return df_ext2_untar(gz_fd); }

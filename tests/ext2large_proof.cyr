@@ -1,0 +1,32 @@
+# ext2large_proof.cyr — format a sovereign ext2 image and stage ONE file of any size into it as /big.
+# Driven by scripts/ext2-large-file-smoke.sh, which uses it for files past 2 GiB and 4 GiB.
+#
+# Build: cyrius build tests/ext2large_proof.cyr build/ext2large_proof
+# Run:   ./build/ext2large_proof IMAGE SOURCE   (IMAGE must exist; the whole of it becomes the root)
+#
+# SPDX-License-Identifier: GPL-3.0-only
+
+include "src/diskfmt.cyr"
+
+fn main() {
+    alloc_init();
+    args_init();
+    if (argc() != 3) { return 1; }
+    if (df_open_target(argv(1)) != 0) { return 2; }
+    df_set_geometry(0, 0);
+    if (df_format_ext2(0, df_target_sectors()) != 0) { df_close_target(); return 3; }
+    var src = df_open_src(argv(2));
+    if (src < 0) { df_close_target(); return 4; }
+    var rc = df_ext2_stage("/big", src);
+    df_close_src(src);
+    df_close_target();
+    if (rc != 0) { return 5; }
+    return 0;
+}
+
+fn _entry() {
+    var r = main();
+    syscall(SYS_EXIT, r);
+    return 0;
+}
+_entry();

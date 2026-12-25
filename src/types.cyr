@@ -163,7 +163,7 @@ fn phase_next(p) {
 }
 
 # ============================================================
-# SystemOp — tagged union over 6 system action variants
+# SystemOp — tagged union over 9 system action variants
 # ============================================================
 # Layout: tagged_new(tag, &variant_payload_struct).
 # Read with boxed_tag(op) + boxed_payload(op); use the auto-generated
@@ -685,7 +685,7 @@ fn install_config_default() {
 
 # ============================================================
 # InstallProgress — has_estimate=0 means estimated_remaining_secs absent
-# Progress fields are basis points 0..10000 (no f32 in Cyrius).
+# Progress fields are basis points 0..10000 (an f32 from 0.0 to 1.0 in the Rust version).
 # started_at is unix seconds (clock_gettime CLOCK_REALTIME).
 # ============================================================
 #derive(accessors)

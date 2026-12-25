@@ -2,7 +2,7 @@
 
 ## Status
 
-**v0.7.0 (current)** — the **sovereign native install arc** landed. `--disk-backend=native-file|native-block` now shapes a whole, configured, bootable base system entirely in-process: GPT + FAT32 ESP + a sovereign multi-group ext2 root + base-system tarball extraction (`.tar`/`.gz`/`.xz`/`.bz2`/`.zst`, via the shared sankoch cursor) + all config files written straight into the ext2 image — with **zero host tools** (no `parted`/`mkfs`/`tar`/`unzstd`/`chroot`/`grub` fork-exec). A production AGNOS kernel boots the agnova-written medium to `/bin/agnsh` (the 0.6.0 arc-closer). The default **shell** backend is unchanged and stays the proven reference. A full native run completes its 8 emitted phases with 0 errors (`scripts/native-base-smoke.sh`). Still shell-only: user accounts, `ark` package install, service enablement — and the shell-path full-matrix e2e (LUKS execution, bootloader-on-VM) remains the v1.0 bar.
+**v0.7.4 (current)** — the **sovereign native install arc** landed at v0.7.0. `--disk-backend=native-file|native-block` now shapes a whole, configured, bootable base system entirely in-process: GPT + FAT32 ESP + a sovereign multi-group ext2 root + base-system tarball extraction (`.tar`/`.gz`/`.xz`/`.bz2`/`.zst`, via the shared sankoch cursor) + all config files written straight into the ext2 image — with **zero host tools** (no `parted`/`mkfs`/`tar`/`unzstd`/`chroot`/`grub` fork-exec). A production AGNOS kernel boots the agnova-written medium to `/bin/agnsh` (the 0.6.0 arc-closer). The default **shell** backend is unchanged and stays the proven reference. A full native run completes its 8 emitted phases with 0 errors (`scripts/native-base-smoke.sh`). Still shell-only: user accounts, `ark` package install, service enablement — and the shell-path full-matrix e2e (LUKS execution, bootloader-on-VM) remains the v1.0 bar.
 
 ## Completed (v0.1.0)
 
@@ -44,25 +44,38 @@
 The 0.3.0 status deferred a *complete* multi-phase install to v0.7.0, expecting a **shell** run to `PHASE_COMPLETE` that would need a VM with AGNOS artifacts (a base tarball staged on disk, `ark` on `PATH`, `cryptsetup`, `bootctl`/`grub-install`). The arc took the **sovereign** route instead — a native backend that lays the whole base system down **in-process, no host tools** — so the goal (a complete run that writes a configured, bootable base system) is met without any of those externals.
 
 - [x] **Native disk backend** (v0.5.0) — `--disk-backend=shell|native-file|native-block`. Structured disk ops (`OP_PARTITION_DISK`/`OP_FORMAT_FS`/`OP_STAGE_FILE`) route to an in-process backend (`disk_backend.cyr`) that writes a GPT + FAT32 ESP by raw sector I/O (`diskfmt.cyr`, vendored + parameterized from the gptwr proof), no `parted`/`mkfs.vfat`/`mcopy`. The same binary runs on the Linux host (`native-file`, file-offset I/O into a loop image) and on agnos (`native-block`, `sys_blk_*` behind the arm-gate); one target-gated I/O seam. Proven by `sgdisk`/`fsck.fat`/`mcopy` + a ring-3 agnos GPT-write smoke.
-- [x] **Sovereign ext2 root** (v0.6.0 → v0.6.1) — a journal-less multi-group ext2 mkfs+populate engine (any size; per-group SB+GDT backups; direct/single/double-indirect files to ~4.29 GiB; `lost+found`; symlinks), so the **root filesystem** is written natively, not just the ESP. A production kernel boots the agnova-written medium and execs `/bin/agnsh` from the agnova-written root (the arc-closer boot proof). Every field validated by `e2fsck -fn`/`dumpe2fs`/`debugfs`.
+- [x] **Sovereign ext2 root** (v0.6.0 → v0.6.1) — a journal-less multi-group ext2 mkfs+populate engine (up to 64 GiB; per-group SB+GDT backups; direct/single/double-indirect files to ~4.3 GB, larger ones since v0.7.4; `lost+found`; symlinks), so the **root filesystem** is written natively, not just the ESP. A production kernel boots the agnova-written medium and execs `/bin/agnsh` from the agnova-written root (the arc-closer boot proof). Every field validated by `e2fsck -fn`/`dumpe2fs`/`debugfs`.
 - [x] **Base-system extraction into the root** (v0.6.1 → v0.7.0) — this *is* the deferred `INSTALL_BASE` tar-extract, done sovereignly: `--base-tarball <archive>` untars a whole base system into the ext2 root through the shared **sankoch** tar cursor, which sniffs + inflates `.tar`/`.gz`/`.xz`/`.bz2`/`.zst` in RAM — replacing the shell path's `tar -xf base-system.tar.zst --zstd`, with no `tar`/`unzstd` and no temp file. With no tarball, a single `/bin/agnsh` is staged (minimal boot-to-shell payload).
 - [x] **Config files into the image** (v0.7.0) — `/etc/fstab`, `hostname`, `hosts`, `resolv.conf`, `machine-id`, `locale.conf`, the `/etc/localtime` symlink, `nftables.conf`, IMA policy, sysctl hardening, and the `/etc/agnos/first-boot` marker are written straight into the ext2 image (no mount, no host fs). The shared config planners (`plan_network_ops`/`plan_locale_ops`/`plan_security_ops`) are reused with an empty `target_root` so they emit root-relative paths; `execute_op` routes their `OP_WRITE_FILE`/`OP_MAKE_DIR`/`OP_SYMLINK` to the native ext2 sink (`df_ext2_write_mem`/`df_ext2_mkdir_p`/`df_ext2_symlink_p`).
 - [x] **Full native run proven** (v0.7.0) — `scripts/native-base-smoke.sh`: a `.tar.zst` base + all config land in an e2fsck-clean ext2 (byte-identical large file, preserved symlinks, fresh machine-id), no shell-out; the native run completes **8/8 emitted phases, 0 errors**.
 
-## Moving the cyrius pin to 6.6.5
+## Completed (v0.7.4)
 
-⛔ Before bumping the pin to 6.6.5: cross-reference the deferral note at `src/disk_plan.cyr:74`, which turns the CI *Lint* step (`.github/workflows/ci.yml:37`) red. 6.6.5's cyrlint folds case, so "NOT YET" now counts.
-
-Done at the 6.6.2 → 6.7.18 move (CHANGELOG [0.7.2]); the pin skipped 6.6.5 and both items landed with it.
-
-- [x] `src/disk_plan.cyr:74` — "NOT YET sovereign …" now carries a same-line `roadmap` pointer to the *Native user accounts / packages / services* item under *Still open* below. 6.7.18's cyrlint flagged it as predicted; `cyrius lint src/*.cyr` is 0 warnings / 0 untracked deferrals again.
-- [x] At the bump, re-run `cyrius deps` — `cyrius lib sync --full` + `cyrius deps` re-vendored `lib/` from the 6.7.18 snapshot (byte-identical, including the aarch64 syscall peer's SYS_UNLINKAT 263), and `cyrius deps --locked` / `--verify` pass.
+- [x] **Files past 4 GiB in the native ext2 writer** — a file may take all the free space of the root: the writer stores the whole 64-bit size, adds the triple-indirect tree, and sets the `large_file` feature once a file reaches 2 GiB. `scripts/ext2-large-file-smoke.sh` checks 2 GiB - 1, 4 GiB + 7 and one byte past the double-indirect tree with `e2fsck`. Read from its source, not booted: the agnos kernel reads 64-bit sizes and the triple-indirect tree, and since 1.57.20 it also frees such files, so replacing a large file that agnova installed no longer loses its space.
+- [x] **Compressed base archives with more than 16 MiB of tar** — gzip, xz, bzip2 and zstd archives are bounded by the size of the root, and an archive with more than 2 GiB of tar installs. What is left is under *Still open*.
+- [x] **Cyrius pin at 6.7.24.** The checks this file listed for 6.6.5 and 6.6.6 were made at the move to 6.7.18 (CHANGELOG [0.7.2]).
 
 ## Still open — was the rest of the deferred pass
 
-- [ ] **Native user accounts / packages / services** — the native plan deliberately omits `useradd`/`usermod` (needs sovereign `/etc/passwd`,`/shadow`,`/group` gen), `ark` package install into the offline image, and `chroot argonaut enable` service enablement. These are the residual gap between a native disk-shaped base and a fully-configured install.
+- [ ] **Native user accounts / packages / services** — the native plan deliberately omits `useradd`/`usermod` (needs sovereign `/etc/passwd`,`/shadow`,`/group` gen), `ark` package install into the offline image (`ark install --root DIR` installs into a directory; the native root is an unmounted image), and `chroot argonaut enable` service enablement. These are the residual gap between a native disk-shaped base and a fully-configured install.
 - [ ] **Shell-path full-matrix e2e** — a *complete* `agnova execute` on the **shell** backend to `PHASE_COMPLETE`, `errors: 0`, across UEFI+BIOS × encrypted+unencrypted × all 4 modes, on a VM with AGNOS media. Still needs real-`cryptsetup` LUKS execution (the planner ops + executor stdin-pipe are implemented and unit-covered; only *execution* is unverified) and `bootctl`/`grub-install` writing to a UEFI ESP validated. Satisfying it also satisfies the v1.0 "one full install succeeds end-to-end" criterion.
-- [ ] **Sovereign LUKS** — an in-process LUKS (argon2id keyslot + AES-XTS sector layer + LUKS2 header, wired into `diskfmt`'s `df_write`/`df_read` seam) is a cross-repo crypto-boundary feature to be scoped in **sigil**, not a disk-format concern (see CHANGELOG 0.6.1 notes). It would give the native path encrypted-root parity with the shell path's `cryptsetup`.
+- [ ] **Sovereign LUKS** — an in-process LUKS (argon2id keyslot + AES-XTS sector layer + LUKS2 header, wired into `diskfmt`'s `df_write`/`df_read` seam) is a cross-repo crypto-boundary feature to be scoped in **sigil**, not a disk-format concern (see CHANGELOG 0.6.1 notes). sigil 3.14.9, in the 6.7.24 stdlib, has argon2id and the `cryptsetup` command builders, and neither AES-XTS nor a LUKS2 header. It would give the native path encrypted-root parity with the shell path's `cryptsetup`.
+
+- [ ] **Base archives larger than memory on the native backend.** `df_ext2_untar` (`src/diskfmt.cyr`) reads the whole
+  archive into one block. A gzip archive is then inflated a piece at a time, but an xz, bzip2 or zstd one is unpacked
+  whole, so installing one needs memory for the archive and for its tar. It needs a cursor that reads the archive in
+  pieces and inflates all four that way; the stdlib's sankoch (2.10.2, in cyrius 6.7.24) has one for gzip only. The
+  shell backend uses `tar`, and is not affected.
+- [ ] **Roots larger than 64 GiB on the native backend.** `df_format_ext2` keeps its counters for 512 block groups and
+  refuses a larger root (64 GiB formats, 65 GiB does not). The native root fills the disk, so on a larger disk the
+  install stops at the format phase, after the partition table is written, unless `--disk-sectors` caps the layout.
+- [ ] **Directories past one block in the native ext2 writer.** A directory gets one 4 KiB block. 200 files with names
+  of 11 characters fit in one; with 250 the extraction stops with an error, so a base system with a `/usr/bin` of that
+  size does not install. Needs directories that grow.
+- [ ] **A path that the image already has.** `df_ext2_write_mem` and the archive writer add a second entry with the same
+  name instead of replacing the first: a base archive that carries `/etc/hostname`, followed by agnova's own, gives a
+  root in which `e2fsck` finds a duplicate entry. Leave the files agnova writes (`/etc/fstab`, `hostname`, `hosts`,
+  `resolv.conf`, `machine-id`, `locale.conf`, …) out of the base archive until that is fixed.
 
 ## Future (unscheduled)
 
@@ -84,37 +97,6 @@ Done at the 6.6.2 → 6.7.18 move (CHANGELOG [0.7.2]); the pin skipped 6.6.5 and
 - [ ] CHANGELOG follows Keep a Changelog strictly; every PR adds an entry
 - [ ] `docs/architecture/overview.md` reflects every public symbol's contract
 - [ ] An ADR exists for every interface decision that's hard to reverse (currently 1 — the port itself)
-
-## Moving the cyrius pin to 6.6.6
-
-Current pin: `cyrius = "6.7.18"` (`cyrius.cyml`; this section was written at 6.6.2 and is kept as the record). Nothing needs to change first.
-
-One site touches the 6.6.6 Windows fix: `src/executor.cyr:165` opens with
-`O_WRONLY + O_CREAT + O_TRUNC`, which before 6.6.6 did not truncate on a PE build — a shorter
-rewrite would have left the previous file's tail behind. agnova writes installer-authored
-config into the target rootfs, so that would have mattered. **agnova is not exposed**: it is
-the AGNOS installer, `CYRIUS_TARGET_AGNOS` is the only `CYRIUS_TARGET_*` in `src/`, CI is
-`ubuntu-latest` only, and `release.yml` declares no `windows-*` job or `.exe` asset. The other
-two opens are read-only (`src/rootfs.cyr:20` on `/sys/firmware/efi`, `src/helpers.cyr:33` on
-`/dev/urandom`), and there is no `O_APPEND` outside the vendored `lib/`.
-
-Everything else checked and empty:
-
-- None of item 3's new compile errors have sites: no `async fn`, no `operator` fn, no
-  `ret2`/`rethi`, no SIMD intrinsics, no struct-valued call at top level. `src/types.cyr`
-  declares 23 structs (`SystemOp_Command` through `IsoConfig`) plus `AgnovaInstaller` in
-  `src/orchestrator.cyr`, and every one is accessor-style over heap offsets — there is not a
-  single struct- or vector-typed parameter or `var` declaration in `src/`, so struct/vector
-  copies have no sites and item 5's by-value-struct-param deep copy is a no-op.
-- No top-level bare `{` blocks (item 4), no duplicated global declarations (item 6), no
-  `regression_*` call sites of its own (item 8 — the two `include` hits are
-  `lib/regression.cyr` pulling `lib/regression_agnos.cyr`), and no own `vec_*` function
-  colliding with the 14 names `lib/vec.cyr` exports, so the new transitive
-  `lib/assert.cyr` → `lib/vec.cyr` include is inert (item 9).
-- Arity and `: cstring` argument scans over the repo's own sources: clean.
-
-After bumping, verify the full `.tcyr` suite per-file and one end-to-end install into a
-throwaway target, checking that rewritten config files in the new rootfs end where they should.
 
 ## Adopting cmdit (CLI parsing)
 
@@ -184,19 +166,19 @@ shared flags as globals so pre-verb placement still works): `--i-mean-it`/`--unt
 
 ### The manifest change
 
-Drop `"flags"` from `[deps] stdlib` (`cyrius.cyml:14`), keep `"args"` and `"io"`, and append. No
-pin bump is needed (the dist compiles on 6.6.2):
+Drop `"flags"` from `[deps] stdlib` (`cyrius.cyml:14`), keep `"args"` and `"io"`, and append. cmdit
+1.5.3 is on cyrius 6.7.24, as agnova is:
 
 ```
 [deps.cmdit]
 git = "https://github.com/MacCracken/cmdit.git"
-tag = "1.3.0"
+tag = "1.5.3"
 modules = ["dist/cmdit.cyr"]
 ```
 
 ### Tests and the output-identity bar
 
-- [ ] CI's three smoke steps must pass unmodified (`.github/workflows/ci.yml:71-103`): `version`
+- [ ] CI's three smoke steps must pass unmodified (`.github/workflows/ci.yml:77-109`): `version`
   (`^agnova `, `^cyrius `), `plan --device /dev/sda --user ci` (`validation: OK`,
   `13 phases, 59 operations`, `bootloader: gnoboot`), and the execute gate (exit 2, `DANGER`,
   `i-mean-it`).

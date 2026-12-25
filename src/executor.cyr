@@ -113,8 +113,8 @@ fn _exec_with_stdin(args, stdin_str) {
     return 0 - 1;
 }
 
-# Chown via shell-out (no sys_chown wrapper in stdlib). owner format
-# is "user:group" — passed verbatim to the chown(1) binary.
+# Chown through chown(1), which looks up the names: owner is "user:group", and the
+# stdlib's sys_fchownat takes numbers.
 fn _chown(path_str, owner_str) {
     if (str_len(owner_str) == 0) { return 0; }
     var args = vec_new();
@@ -124,8 +124,9 @@ fn _chown(path_str, owner_str) {
     return _exec_with_stdin(args, str_from(""));
 }
 
-# Recursive mkdir (mkdir -p). Cyrius stdlib has no recursive mkdir
-# helper; shell-out to the mkdir(1) binary. mode bits applied via chmod.
+# Recursive mkdir through mkdir(1), `mkdir -p`; the mode is applied by chmod, to the
+# last directory only. The stdlib's xmkdir_p gives `mode` to every parent it creates,
+# so a private directory (0700) would close the ones above it.
 fn _mkdir_recursive(path_str, mode) {
     var args = vec_new();
     vec_push(args, str_from("mkdir"));
@@ -192,7 +193,7 @@ fn _exec_make_dir(p) {
 }
 
 fn _exec_symlink(p) {
-    # No sys_symlink wrapper in stdlib; shell out to ln -sfT.
+    # ln -sfT replaces a link that is already there; symlink(2) refuses it.
     var args = vec_new();
     vec_push(args, str_from("ln"));
     vec_push(args, str_from("-sfT"));

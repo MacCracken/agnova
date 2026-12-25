@@ -23,7 +23,7 @@ End-to-end testing requires disposable hardware or a loopback file. Do **not** t
 
 1. Make the change
 2. `cyrius lint <touched files>` — must be clean
-3. Add tests for new behavior (when the test suite exists; v0.2.0+)
+3. Add tests for new behavior (`tests/agnova.tcyr`; disk proofs in `scripts/*-smoke.sh`)
 4. Update `CHANGELOG.md` with a one-line entry under `[Unreleased]`
 5. Update relevant docs (`docs/architecture/overview.md` if module shape changed; new ADR in `docs/adr/` if a hard-to-reverse decision was made)
 

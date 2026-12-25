@@ -8,8 +8,8 @@ The installer is **plan-first**: every action is materialized as a `SystemOp` de
 
 - **Type**: Binary (Cyrius)
 - **License**: GPL-3.0-only
-- **Toolchain**: Cyrius 6.7.18
-- **Version**: 0.7.3
+- **Toolchain**: Cyrius 6.7.24
+- **Version**: 0.7.4
 
 ## Build
 

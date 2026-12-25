@@ -179,8 +179,8 @@ fn native_stage(op) {
 
     var rc = 0;
     if (target == STAGE_TARGET_UNTAR) {
-        # Extract the whole base-system archive into the ext2 root (sankoch sniffs gz/xz/bz2/zst,
-        # inflates in RAM, writes the tree via df_ext2_*). df_ext2_untar returns the entry count.
+        # Extract the whole base-system archive into the ext2 root (sankoch sniffs and inflates
+        # gz/xz/bz2/zst in RAM, df_ext2_* write the tree). df_ext2_untar returns the entry count.
         var n = df_ext2_untar(sfd);
         if (n < 0) { rc = 0 - 1; }
     } elif (target == STAGE_TARGET_EXT2) {

@@ -56,6 +56,8 @@ Port agnova to Cyrius 5.7.12 using `cyrius port` to scaffold and then a module-b
 
 ### Negative / costs
 
+This list and the translation table describe cyrius 5.7.12, the version of the port. Some of it is no longer true: 6.7.24 has closures, enum variants that carry data, `bool`, `f32`, `sys_getrandom` and `sys_symlink`.
+
 - **No closures / iterator chains.** Every transformation is a hand-rolled `while` loop. Sorting partitions by mount-depth requires a manual `(idx, depth)` 16-byte struct + insertion sort. ~100 extra LOC across the planners.
 - **`#derive(Serialize)` doesn't handle `vec` or pointer fields.** For real JSON of complex structs (e.g., serializing an `InstallResult` containing a `vec<InstallError>`), we'll need manual `_to_json` writers. Deferred to v0.2.0+.
 - **No `&&` / `||` mix in same condition.** Every conditional with multiple terms is a nested `if`. Verbose but consistent.
@@ -74,7 +76,7 @@ The Rust source remains intact in `rust-old/` and the original commit (`4729df8`
 - ✅ Library: complete + builds clean
 - ✅ CLI: complete (plan / validate / execute / version / help) + builds clean
 - ✅ Executor: implemented; **not yet end-to-end tested on hardware**
-- ⏳ Test suite: not yet ported (1398 LOC of Rust tests pending)
-- ⏳ Hardware integration test: gates the v0.2.0 release
+- ✅ Test suite: the 104 Rust tests are ported to `tests/agnova.tcyr` (complete since v0.2.0)
+- ⏳ Hardware integration test: a v1.0 criterion
 
-See [docs/development/roadmap.md](../development/roadmap.md) for the v0.2.0 / v1.0 plan.
+See [docs/development/roadmap.md](../development/roadmap.md) for what is done and for the v1.0 criteria.

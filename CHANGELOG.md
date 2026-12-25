@@ -6,6 +6,98 @@ This project adheres to [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 
 ## [Unreleased]
 
+## [0.7.4] - 2026-12-24
+
+A patch release for the native disk backend: a base system now installs from a compressed archive of any size
+that fits the root, and a file on the root may be larger than 4 GiB. It also carries the move to cyrius 6.7.24.
+The install plan is unchanged, and so is the shell backend.
+
+**Update if you install with `--disk-backend=native-file` or `native-block` from a `.tar.gz`, `.tar.xz`,
+`.tar.bz2` or `.tar.zst`.** 0.7.3 refuses every such archive that holds more than 16 MiB of tar.
+
+### Fixed
+
+- **Compressed base archives with more than 16 MiB of tar.** `df_ext2_untar` opened them with a ceiling of
+  16 MiB, so the install failed and nothing was extracted. The ceiling is now the size of the root. A gzip
+  archive is inflated a piece at a time while the tree is written; xz, bzip2 and zstd are still unpacked whole
+  in memory first.
+- **Archives with more than 2 GiB of tar.** 0.7.3 refused a compressed one by the ceiling above, and a plain `.tar`
+  because its allocator gives out no block of more than 2 GiB. One of 2.5 GB installs as `.tar`, `.tar.gz` and
+  `.tar.zst`, with both of its large files byte-identical.
+- **Files of 4 GiB and more were stored with the wrong size.** The ext2 writer kept only the low 32 bits, so a
+  file of 4 GiB + 7 bytes was reported as installed and was 7 bytes long. The whole size is stored now.
+- **Files past the double-indirect tree** (4,299,210,752 bytes) were refused. The writer has the triple-indirect
+  tree now, so the root's free space is the limit.
+- **A file of 2 GiB or more left a root that `e2fsck` rejects**, because the `large_file` feature was not set.
+  The first such file sets it, in the superblock and in its backups.
+- **A source that ends early is an error.** A file that gave fewer bytes than its size was filled up with zeros
+  and counted as installed.
+- **A file that does not fit the free space is refused before it takes an inode or a block.** Its pointer blocks
+  count too: a root with 738 free blocks takes a file of 737 blocks, and refuses one that is a byte longer. 0.7.3
+  gave that file an inode and every free block, and then failed.
+- **A negative size is refused.** 0.7.3 reported success for it.
+- **Running out of inodes is an error.** The writer used to go on to an inode past the last block group.
+- `cyrius bench tests/agnova.bcyr` compiles again. It was missing two includes, and is no longer the known red
+  that the 0.7.2 entry lists.
+
+### Added
+
+- `tests/agnova.tcyr` covers the ext2 writer in a scratch image under `/tmp`: every shape of a file's block map,
+  the triple-indirect tree, large sizes, a root filled to its last block, the refusals above, and archives of
+  18 MiB of tar, damaged and cut-off ones too. The suite goes from 364 assertions to 504 with a zugot checkout,
+  and from 355 to 495 without.
+- `scripts/ext2-large-file-smoke.sh` writes files of 2 GiB - 1, 4 GiB + 7 and 4,299,210,753 bytes and has
+  `e2fsck`, `dumpe2fs` and `debugfs` check them, byte for byte. It needs about 4.5 GB in `TMPDIR`.
+- `scripts/untar-gz-smoke.sh` uses 30 MB of tar. 0.7.3 fails it for all four compressions.
+
+### Changed
+
+- Cyrius 6.7.18 → 6.7.24. `lib/` is that version's stdlib, unedited: 124 files, 92 changed and 11 new. sankoch
+  goes 2.8.9 → 2.10.2 and sigil 3.13.15 → 3.14.9. `freelist` joins the declared stdlib modules.
+- `agnova version` reports `agnova 0.7.4` / `cyrius 6.7.24`.
+- The LICENSE notice now says "version 3 of the License only", as the manifest and the README always did.
+- CI and the release workflow download the toolchain installer first and then run it. Piped into `sh`, a failed
+  download ran an empty script and the step passed.
+- The tests, the bench and the fuzz harness exit with `SYS_EXIT` instead of the number 60, which is another call
+  on agnos.
+- The roadmap and the architecture overview were corrected where they were out of date: the kernel's "2 GiB
+  limit", the root "of any size" (it is 64 GiB at most), the operation count (59), the line counts, and the claim
+  that there is no test suite. So were the overview and four comments in `src/` where they said that Cyrius or its
+  stdlib lacks something it has by now. ADR 0001 has a line that says its list is about cyrius 5.7.12, and its
+  status section no longer calls the test suite unported.
+
+### Measured, 0.7.3 on cyrius 6.7.18 → 0.7.4 on 6.7.24
+
+Best of 12 alternating runs for the compressed archives and of 20 for the plain one, on a busy machine. The
+compiler and the stdlib changed together with the code.
+
+- Extracting 14 MB of tar: gzip 756 → 162 ms, zstd 602 → 473 ms.
+- Extracting 35 MB of plain tar: 143 → 165 ms, slower. The buffer for the archive comes from an allocator without the
+  2 GiB limit; with the old allocator in its place the new code is as fast as the old.
+- Peak memory while extracting 35.0 MB of tar that packs to 5.0 MB, lowest of 3 runs: gzip 11.8 MB, xz 42.5 MB,
+  bzip2 44.7 MB, zstd 42.7 MB, plain 35.5 MB. 0.7.3 needs 35.1 MB for the plain one and refuses the others.
+- `cyrius bench`, best sample of 5 runs: `full_execution_plan` 85.0 → 49.4 µs, `total_ops_count` 73.6 → 52.0 µs.
+  0.7.3's own bench does not compile, so its side was measured with the bench file of 0.7.4.
+- Binary: 1,053,952 → 956,624 B on the host, 1,056,448 → 960,616 B with `--agnos`.
+
+### Compiler warnings at 6.7.24
+
+- `undefined function 'bayan_json_get_by_cstr'` is the 0.7.2 entry's `bayan_json_get_by_str` under a new name.
+  It is in code that `#derive(Serialize)` generates and agnova never calls.
+- `large static data` reads 153,848 bytes on the host, from 133,208. 4,096 of that is the block buffer of the
+  triple-indirect tree; the rest is the stdlib's.
+
+### Known limits
+
+All three are in 0.7.3 too, and on the roadmap.
+
+- The native root can be 64 GiB at most, and it fills the disk. On a larger disk the install stops at the format
+  phase, after the partition table is written, unless `--disk-sectors` caps the layout.
+- A directory on the native root holds one 4 KiB block of names. 200 names of 11 characters fit; with 250 the
+  extraction stops with an error.
+- agnova adds its own `/etc/fstab`, `hostname`, `hosts` and the like after the base system. If the archive
+  carries one of them, the root has two entries of that name and `e2fsck` complains.
+
 ## [0.7.3] - 2026-12-10
 
 A patch release that drops a package zugot no longer has from the default set, and adds the tests that keep the
